@@ -16,3 +16,4 @@ dist-tunnel-client/
 .vscode/settings.json
 .codex
 .brain-source
+.carry-source

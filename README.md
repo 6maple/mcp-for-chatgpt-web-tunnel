@@ -2,7 +2,7 @@
 
 一个 Turborepo monorepo：`mcp-tunnel` 将本地 stdio MCP 服务通过 OpenAI Tunnel Client 暴露给工作区。核心工具与可选扩展均以 workspace package 提供，未来可新增独立的 `apps/mcp-*` 组合应用。
 
-ChatGPT plugin 通过 MCP `tools/list` 获取返回契约：`read`、`write`、`edit`、`bash`、`read_many`、`edit_many`、`read_image` 和 `notify` 声明各自业务对象的 `outputSchema`，成功结果在 `structuredContent` 中提供匹配的字段。图片 schema 描述元数据，图片本身通过 `content` 传输。Brain cognition 工具和 `brain_step` 直接通过 `content` 返回文本；`brain_step` 的第一段内容返回对应的固定步骤提示词。失败使用 `isError: true` 和错误文本，无需伪造成功对象。
+ChatGPT plugin 通过 MCP `tools/list` 获取返回契约：`read`、`write`、`edit`、`bash`、`read_many`、`edit_many`、`read_image` 和 `notify` 声明各自业务对象的 `outputSchema`，成功结果在 `structuredContent` 中提供匹配的字段。图片 schema 描述元数据，图片本身通过 `content` 传输。`carry_step` 直接通过 `content` 返回对应的认知阶段指引。失败使用 `isError: true` 和错误文本，无需伪造成功对象。
 
 ## 架构
 
@@ -31,10 +31,10 @@ MCP_WORKSPACE_ROOT=.
 MCP_WORKSPACE_ALLOWED=../shared/*,D:/Workspace/game-dev/*
 # 未配置时只启用 core；配置时仅启用列出的工具
 TOOLS_ENABLED=read,write,edit,bash,read_image,read_many,edit_many,notify
-# 可选；启用 Brain，默认只暴露恢复和读取工具
-BRAIN_ENABLED=true
-# read / write；write 额外开放 cognition mutation tools
-BRAIN_ACCESS=read
+# 可选；启用 Carry 分步认知与共用记忆入口
+CARRY_ENABLED=true
+# 本地开发时可指定 ai-toolkit 仓库根目录
+# CARRY_SOURCE_ROOT=D:/Workspace/ai-projects/ai-toolkit
 ```
 
 https://platform.openai.com/settings/organization/tunnels
@@ -48,13 +48,11 @@ https://chatgpt.com/plugins
 
 `TOOLS_ENABLED` 未配置时只启用 `read`、`write`、`edit`、`bash`。配置为空时不暴露 tool；配置非空时仅暴露列出的 tool。扩展代码通过动态 import 加载，`read_image` 及其 `sharp` 依赖仅在显式启用时加载。
 
-`BRAIN_ENABLED=true` 会把 Brain cognition 绑定到单一主工作区 `MCP_WORKSPACE_ROOT`；`MCP_WORKSPACE_ALLOWED` 不会切换 Brain project。`BRAIN_ACCESS` 默认为 `read`，暴露读取工具及接收本步骤思考、返回固定提示词的 `brain_step`；设为 `write` 后额外开放 cognition 写入、编辑、移动、删除和 feedback 工具。
+`CARRY_ENABLED=true` 启用 Carry 分步认知。默认关闭；启用时须保留 `bash`，以运行本机已安装的 `carry-memory` CLI 和读取记忆文件。旧版 `BRAIN_ENABLED=true` 应改为 `CARRY_ENABLED=true`，移除旧 `BRAIN_ACCESS` 和 `BRAIN_SOURCE_ROOT`。新服务不注册 Brain 工具，也不打开旧 Brain 记忆库。
 
-MCP 连接初始化时提供当前项目路径、正式 Step 1，以及每条新用户消息开始时按 Step 1 行动的引导。模型完成 Step 1 要求后调用 `start` 并提交非空 `thought` 取得 Step 2；后续根据当前提示词要求使用 `ready`、`review`。MCP 初始化指引只在建立连接时发送，是否在后续每条消息中继续生效取决于客户端是否将其提供给模型。
+MCP 初始化时发送 Tunnel 宿主引导和 ai-toolkit 原版 C1、memory-read 正文。模型依次通过 `carry_step` 的 `stage: "c2"`、`"c3"`、`"c4"` 取得后续指引；不提交思考正文，不需要 turn ID，服务不保存认知阶段状态。当前宿主按同一对话完成四轮，并按共享提示词规定的自行检视方式处理无法委派的情况。初始化指引是否持续提供给模型取决于 MCP 客户端；更新后应刷新 ChatGPT 工具定义并开启新会话。
 
-Brain Step 验证动作和非空思考，返回一行当前项目路径及固定提示词，不另存步骤状态。Brain 内部 Git 检查点等辅助维护诊断不附加到模型收到的 Step 内容。显式 MCP 的 `start` 保留原有的内部维护入口。详情见 [Brain Step](.brain-source/step/README.md)。普通 cognition 工具使用配置的主工作区。
-
-Step 需要提供四份正式提示词和 `start`、`ready`、`review` 三个动作的新版 Brain。本地源码开发更新使用 `pnpm init:brain` 选择并 stub Brain，再运行 `pnpm stub` 生成各 workspace 的源码入口，最后 `pnpm restart:mcp-tunnel:pm2` 重启已安装服务。`BRAIN_SOURCE_ROOT` 指向本地 checkout 时不更新 vendor submodule。服务更新后，在 ChatGPT 刷新连接的工具定义并开启新会话。
+记忆根遵循 `CARRY_BRAIN_ROOT`（默认 `~/.carry-brain`）。按实际委托选择项目：`carry-memory paths --workspace "<实际项目绝对路径>"`，无明确项目时用 `carry-memory paths --no-project`。提交长期记忆按共享 `carry-remember` Skill 使用 `carry-memory explicit` 或 `note`，附对应项目范围及 `--host chatgpt`。CLI 接收回执仅代表已入队；`carry-memory status <submission-id> --json` 可查询实际维护状态。记忆维护由独立 [carry-memory-service](.carry-source/code/carry-memory-service/README.md) 承担，Tunnel 不启动模型、不持有维护队列。启用前确认同一记忆根只有一个维护服务拥有者。没有运行维护服务时，CLI 提交仍可持久排队，但不能视为已保存。
 
 `MCP_WORKSPACE_ROOT` 是单一主工作区，决定相对路径和 bash 的初始目录。`MCP_WORKSPACE_ALLOWED` 是逗号分隔的动态目录/glob 授权规则，例如 `D:/Workspace/ai-projects/*,C:/Users/Maple/.codex-cc`；规则在每次请求时重新匹配，新建目录无需重启 Tunnel。主工作区自动包含在授权范围内。
 
@@ -87,20 +85,18 @@ pnpm --filter @workspace/mcp-tunnel install:macos-launchd
 
 ## 开发与验证
 
-首次使用先初始化 Brain。脚本会读取 `apps/mcp-tunnel/.env.local`。未配置本地路径时会将
-`vendor/ai-toolkit` 更新到 `.gitmodules` 配置分支（当前为 `main`）的最新提交；配置
-`BRAIN_SOURCE_ROOT` 时直接使用指定的 Brain package 目录，不更新 submodule：
+首次使用先初始化 Carry。脚本读取 `apps/mcp-tunnel/.env.local` 或环境变量中的 `CARRY_SOURCE_ROOT`。未配置时使用 `vendor/ai-toolkit` 子模块，跟进其配置分支；本地联调可选择已有 Carry 资源的 ai-toolkit 仓库根目录：
 
 ```powershell
 # 默认使用 submodule
-pnpm init:brain
+pnpm init:carry
 
 # 本地联调时先在 apps/mcp-tunnel/.env.local 中配置：
-# BRAIN_SOURCE_ROOT=D:/Workspace/ai-projects/ai-toolkit/code/brain
-pnpm init:brain
+# CARRY_SOURCE_ROOT=D:/Workspace/ai-projects/ai-toolkit
+pnpm init:carry
 ```
 
-初始化会验证 Brain 入口、生成可运行的开发 stub 并安装两边依赖。当前处于快速迭代阶段，每次使用默认 submodule 来源执行初始化时都会跟进配置分支的最新提交。默认的 `vendor/ai-toolkit` 必须包含新版 `brain/step` 入口；如子模块尚未包含该实现，先将 Brain 的改动提交并更新子模块引用，或通过 `BRAIN_SOURCE_ROOT` 指向已有新版实现的本地 Brain 源码。当前本地 `.brain-source` 链接只对该机器的开发运行生效，不会自动更新 Git 子模块。
+初始化验证共享提示词文件，建立本机 `.carry-source` 链接并安装 Tunnel workspace 依赖；不会修改 ai-toolkit 的代码或提示词。独立部署包将这些共享文件原样复制到 `assets/carry/`。开发或部署运行需要另行安装当前版 `carry-memory` CLI，并确保 `bash` 工具能在 PATH 找到它。共用记忆服务的配置及启动见上述服务 README。需要覆盖资源目录时可设置 `CARRY_SKILLS_ROOT` 为含 `carry-cognition` 与 `carry-remember` 的绝对目录。
 
 ```powershell
 pnpm stub

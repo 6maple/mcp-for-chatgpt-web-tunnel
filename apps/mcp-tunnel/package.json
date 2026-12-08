@@ -21,7 +21,7 @@
     "@workspace/mcp-tools-core": "workspace:*",
     "@workspace/mcp-tools-extra": "workspace:*",
     "@workspace/pi-adapter": "workspace:*",
-    "brain": "link:../../.brain-source"
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "24.12.4"

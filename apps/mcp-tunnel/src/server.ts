@@ -10,50 +10,11 @@ import {
   registerSelectedTools,
   type ToolRegistration,
 } from '@workspace/mcp-tool-runtime'
-import {
-  BRAIN_EXPLICIT_RESTORE_INSTRUCTIONS,
-  DEFAULT_BRAIN_HOME,
-  createProductionBrainServices,
-  loadBrainGlobalConfig,
-  registerBrainTools,
-  type BrainApplicationServices,
-  type BrainRuntimeFeatures,
-} from 'brain/shared'
-import { selectPublicBrainTools, type BrainToolName } from 'brain/public-tools'
+import { loadCarryGuidance, registerCarryStep, resolveCarryEnabled } from './carry.js'
 
-const BRAIN_MUTATION_TOOL_NAMES: readonly BrainToolName[] = [
-  'brain_write',
-  'brain_edit',
-  'brain_rm',
-  'brain_mv',
-  'brain_feedback',
-]
-export interface BrainConfiguration {
-  readonly enabled: boolean
-  readonly access: 'read' | 'write'
-}
-
-export function resolveBrainConfiguration(
-  enabledValue = process.env.BRAIN_ENABLED,
-  accessValue = process.env.BRAIN_ACCESS
-): BrainConfiguration {
-  if (enabledValue !== undefined && enabledValue !== 'true' && enabledValue !== 'false')
-    throw new Error('BRAIN_ENABLED must be true or false')
-  if (accessValue !== undefined && accessValue !== 'read' && accessValue !== 'write')
-    throw new Error('BRAIN_ACCESS must be read or write')
-  return { enabled: enabledValue === 'true', access: accessValue ?? 'read' }
-}
-
-function serverInstructions(
-  brain: BrainConfiguration,
-  notifyEnabled: boolean,
-  workspaceRoot: string
-): string | undefined {
+function serverInstructions(carry: string | undefined, notifyEnabled: boolean): string | undefined {
   const instructions: string[] = []
-  if (brain.enabled)
-    instructions.push(
-      `当前项目：${workspaceRoot.replaceAll('\\', '/')}\n\n每条新用户消息开始时，立即按照下面的 Brain Step 1 提示词行动。\n\n${BRAIN_EXPLICIT_RESTORE_INSTRUCTIONS}`
-    )
+  if (carry) instructions.push(carry)
   if (notifyEnabled)
     instructions.push(
       'When a user task is fully complete, call the notify tool exactly once as the final tool call before returning the final answer. Do not notify for intermediate progress updates.'
@@ -97,19 +58,18 @@ export async function createServer(
     CORE_TOOL_NAMES,
     Object.keys(EXTRA_TOOL_LOADERS)
   ),
-  brain = resolveBrainConfiguration(),
-  createBrainServices: (
-    sourceRoot: string,
-    options?: { readonly features?: BrainRuntimeFeatures }
-  ) => Promise<BrainApplicationServices> = createProductionBrainServices
+  carryEnabled = resolveCarryEnabled()
 ): Promise<McpServer> {
+  if (carryEnabled && !enabledTools.has('bash'))
+    throw new Error('CARRY_ENABLED requires the bash tool for memory access and submission')
+  const carry = carryEnabled ? await loadCarryGuidance(workspaceRoot) : undefined
   logStartup('tool-selection', {
     enabledTools: [...enabledTools],
-    brain,
+    carryEnabled,
     workspaceRoot,
     workspaceAllowed,
   })
-  const instructions = serverInstructions(brain, enabledTools.has('notify'), workspaceRoot)
+  const instructions = serverInstructions(carry?.instructions, enabledTools.has('notify'))
   const server = new McpServer(
     { name: 'workspace-file-tools', version: '2.4.0' },
     instructions === undefined ? {} : { instructions }
@@ -139,26 +99,9 @@ export async function createServer(
   const registeredTools = registrations
     .filter((registration) => enabledTools.has(registration.name))
     .map((registration) => registration.name)
-  if (brain.enabled) {
-    const excluded: BrainToolName[] = ['brain_think']
-    if (brain.access === 'read') excluded.push(...BRAIN_MUTATION_TOOL_NAMES)
-    const globalConfig = loadBrainGlobalConfig(DEFAULT_BRAIN_HOME)
-    for (const diagnostic of globalConfig.diagnostics)
-      logStartup('brain-config-diagnostic', {
-        code: diagnostic.code,
-        message: diagnostic.message,
-      })
-    const features = globalConfig.features
-    const brainServices = await createBrainServices(workspaceRoot, { features })
-    registerBrainTools(server, brainServices, {
-      exclude: excluded,
-      features,
-    })
-    registeredTools.push(
-      ...selectPublicBrainTools(features)
-        .map((tool) => tool.name)
-        .filter((name) => !excluded.includes(name))
-    )
+  if (carry) {
+    registerCarryStep(server, carry)
+    registeredTools.push('carry_step')
   }
   logStartup('tools-registered', { tools: registeredTools })
   return server

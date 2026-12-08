@@ -31,10 +31,12 @@ async function withClient(
   delete env.MCP_WORKSPACE_ALLOWED
   delete env.BRAIN_ENABLED
   delete env.BRAIN_ACCESS
+  delete env.CARRY_ENABLED
+  delete env.CARRY_SKILLS_ROOT
   Object.assign(env, {
     MCP_WORKSPACE_ROOT: configuredRoot ?? workspace,
     ...(workspaceAllowedValue ? { MCP_WORKSPACE_ALLOWED: workspaceAllowedValue(workspace) } : {}),
-    BRAIN_ENABLED: 'false',
+    CARRY_ENABLED: 'false',
     ...configuredEnv,
   })
   if (toolsEnabled !== undefined) env.TOOLS_ENABLED = toolsEnabled
@@ -265,157 +267,179 @@ void test('TOOLS_ENABLED registers read_image alongside core tools', async () =>
   })
 })
 
-void test('Brain read access exposes Step and reads the configured Global and Project cognition', async () => {
+const canonicalSkills = fileURLToPath(new URL('../../../.carry-source/skills/', import.meta.url))
+async function sharedPrompt(name) {
+  return (
+    await readFile(join(canonicalSkills, 'carry-cognition', 'references', name), 'utf8')
+  ).trimEnd()
+}
+
+void test('Carry exposes only the stateless stage tool with the enabled core tools', async () => {
   await withClient(
-    '',
-    async (client) => {
-      const guidance = client.getInstructions()
-      assert.match(guidance, /^当前项目：/)
-      assert.match(guidance, /每条新用户消息开始时，立即按照下面的 Brain Step 1 提示词行动/)
-      assert.match(guidance, /brain_step\("start",/)
-      const tools = await client.listTools()
-      assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
-        'brain_absolute_path',
-        'brain_cat',
-        'brain_glob',
-        'brain_grep',
-        'brain_ls',
-        'brain_step',
-      ])
-
-      for (const tool of tools.tools) assert.equal(tool.outputSchema, undefined, tool.name)
-      const memory = await client.callTool({
-        name: 'brain_cat',
-        arguments: { path: '@brain-virtual/deep-memory.md' },
-      })
-      assert.notEqual(memory.isError, true)
-      assert.match(memory.content[0].text, /path="@global\/core\.md"/)
-      assert.match(memory.content[0].text, /path="@project\/core\.md"/)
-    },
-    undefined,
-    undefined,
-    (workspace) => ({
-      BRAIN_ENABLED: 'true',
-      BRAIN_ACCESS: 'read',
-      HOME: workspace,
-      USERPROFILE: workspace,
-    })
-  )
-})
-
-void test('Brain semantic config aligns memory guidance and the public tool surface', async () => {
-  await withClient(
-    '',
-    async (client) => {
-      const tools = await client.listTools()
-      assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
-        'brain_absolute_path',
-        'brain_ask_search',
-        'brain_cat',
-        'brain_glob',
-        'brain_grep',
-        'brain_ls',
-        'brain_step',
-      ])
-
-      for (const tool of tools.tools) assert.equal(tool.outputSchema, undefined, tool.name)
-      const memory = await client.callTool({
-        name: 'brain_cat',
-        arguments: { path: '@brain-virtual/deep-memory.md' },
-      })
-      assert.match(memory.content[0].text, /brain_ask_search/)
-
-      const search = await client.callTool({
-        name: 'brain_ask_search',
-        arguments: { query: 'relevant past cognition' },
-      })
-      assert.equal(search.isError, true)
-      assert.match(search.content[0].text, /semantic-search-unavailable/)
-    },
-    undefined,
-    undefined,
-    async (workspace) => {
-      const brainHome = join(workspace, '.brain-data')
-      await mkdir(brainHome, { recursive: true })
-      await writeFile(
-        join(brainHome, 'config.json'),
-        JSON.stringify({ semanticSearch: { enabled: true } })
-      )
-      return {
-        BRAIN_ENABLED: 'true',
-        BRAIN_ACCESS: 'read',
-        HOME: workspace,
-        USERPROFILE: workspace,
-      }
-    }
-  )
-})
-
-void test('Brain Step returns fixed prompts across MCP processes without stored state', async () => {
-  await withClient(
-    '',
+    'bash',
     async (client, workspace) => {
-      const step = (action, target = client, extra = {}) =>
-        target.callTool({ name: 'brain_step', arguments: { action, ...extra } })
-      const success = (response, pattern) => {
-        assert.notEqual(response.isError, true, response.content?.[0]?.text)
-        assert.equal(response.structuredContent, undefined)
-        assert.equal(response.content.length, 1)
-        assert.equal(response.content[0].type, 'text')
-        assert.match(response.content[0].text, /^当前项目：/)
-        assert.match(response.content[0].text, pattern)
-        assert.doesNotMatch(response.content[0].text, /本轮 turnId:/)
-        return response.content[0].text
+      const guidance = client.getInstructions()
+      assert.ok(guidance.includes(await sharedPrompt('stage-c1.md')))
+      assert.ok(guidance.includes(await sharedPrompt('memory-read.md')))
+      assert.match(guidance, /carry-memory paths --no-project/)
+      assert.match(guidance, /--host chatgpt/)
+      assert.match(guidance, /carry-remember\/SKILL\.md/)
+      assert.ok(guidance.includes(workspace.replaceAll('\\', '/')))
+      const { tools } = await client.listTools()
+      assert.deepEqual(tools.map((t) => t.name).sort(), ['bash', 'carry_step'])
+      const step = tools.find((t) => t.name === 'carry_step')
+      assert.deepEqual(step.inputSchema.properties.stage.enum, ['c2', 'c3', 'c4'])
+      assert.deepEqual(step.inputSchema.required, ['stage'])
+      assert.equal(step.inputSchema.additionalProperties, false)
+      assert.equal(step.outputSchema, undefined)
+      const call = async (stage) => {
+        const result = await client.callTool({ name: 'carry_step', arguments: { stage } })
+        assert.notEqual(result.isError, true, result.content?.[0]?.text)
+        assert.equal(result.content.length, 1)
+        assert.equal(result.content[0].type, 'text')
+        assert.equal(result.structuredContent, undefined)
+        assert.ok(result.content[0].text.includes(await sharedPrompt('stage-' + stage + '.md')))
+        return result.content[0].text
       }
-      success(await step('start', client, { thought: 'initial thought' }), /brain_step\("ready",/)
-      success(await step('ready', client, { thought: 'revised thought' }), /brain_step\("review",/)
-      success(await step('review', client, { thought: 'work reviewed' }), /否则正式跟用户汇报/)
-
-      const replacement = new Client({ name: 'replacement', version: '1.0.0' })
-      const transport = new StdioClientTransport({
-        command: process.execPath,
-        args: [serverEntry],
-        env: {
-          ...process.env,
-          TOOLS_ENABLED: '',
-          BRAIN_ENABLED: 'true',
-          BRAIN_ACCESS: 'read',
-          MCP_WORKSPACE_ROOT: workspace,
-          HOME: workspace,
-          USERPROFILE: workspace,
-        },
-        stderr: 'pipe',
-      })
-      try {
-        await replacement.connect(transport)
-        success(
-          await step('ready', replacement, { thought: 'continued after restart' }),
-          /brain_step\("review",/
-        )
-        for (const extra of [
-          { thought: '' },
-          { thought: 'x', turnId: 'obsolete' },
-          { thought: 'x', result: 'unsupported legacy field' },
-        ]) {
-          const response = await step('start', replacement, extra)
-          assert.equal(response.isError, true)
-        }
-        assert.equal((await step('read', replacement, { thought: 'x' })).isError, true)
-        await assert.rejects(readdir(join(workspace, '.brain-working', 'brain-step')), {
-          code: 'ENOENT',
-        })
-      } finally {
-        await replacement.close()
+      assert.match(await call('c2'), /stage: "c3"/)
+      assert.match(await call('c3'), /stage: "c4"/)
+      assert.match(await call('c4'), /交付前对照用户最新有效要求/)
+      assert.equal(await call('c2'), await call('c2'))
+      for (const args of [
+        {},
+        { stage: 'c1' },
+        { stage: 'c2', thought: 'obsolete' },
+        { stage: 'unknown' },
+      ]) {
+        assert.equal((await client.callTool({ name: 'carry_step', arguments: args })).isError, true)
       }
+      assert.deepEqual(await readdir(workspace), [])
     },
     undefined,
     undefined,
-    (workspace) => ({
-      BRAIN_ENABLED: 'true',
-      BRAIN_ACCESS: 'read',
-      HOME: workspace,
-      USERPROFILE: workspace,
-    })
+    { CARRY_ENABLED: 'true' }
+  )
+})
+
+void test('Carry memory CLI runs through the MCP shell with explicit project scope and durable receipts', async () => {
+  const cli = fileURLToPath(
+    new URL('../../../.carry-source/code/carry-memory-cli/bin/carry-memory.mjs', import.meta.url)
+  )
+  const quote = (value) =>
+    process.platform === 'win32'
+      ? "'" + value.replaceAll("'", "''") + "'"
+      : "'" + value.replaceAll("'", "'\"'\"'") + "'"
+  const shell = (args) =>
+    (process.platform === 'win32' ? '& ' : '') +
+    [process.execPath, cli, ...args].map(quote).join(' ')
+  await withClient(
+    'bash',
+    async (client, workspace) => {
+      const actual = join(workspace, 'actual-project')
+      const root = join(workspace, 'memory-test')
+      await mkdir(actual)
+      const call = async (...args) => {
+        const response = await client.callTool({
+          name: 'bash',
+          arguments: { command: shell(args) },
+        })
+        assert.notEqual(response.isError, true, response.content?.[0]?.text)
+        assert.equal(response.structuredContent.exit_code, 0, response.structuredContent.stderr)
+        return response.structuredContent.stdout.trim()
+      }
+      const paths = JSON.parse(
+        await call('paths', '--workspace', actual, '--brain-root', root, '--json')
+      )
+      const global = JSON.parse(await call('paths', '--no-project', '--brain-root', root, '--json'))
+      assert.equal(paths.globalCore, global.globalCore)
+      assert.equal(global.projectCore, null)
+      assert.notEqual(paths.projectCore, null)
+      assert.notEqual(paths.workspace, workspace)
+      const accepted = await call(
+        'explicit',
+        'isolated project fixture',
+        '--workspace',
+        actual,
+        '--host',
+        'chatgpt',
+        '--brain-root',
+        root
+      )
+      assert.match(accepted, /queued; not yet saved/)
+      const id = accepted.match(/[0-9a-f]{8}-[0-9a-f-]{27}/)[0]
+      const receipt = JSON.parse(await call('status', id, '--brain-root', root, '--json'))
+      assert.equal(receipt.state, 'queued')
+      const submitted = JSON.parse(await readFile(join(root, 'submissions', id + '.json'), 'utf8'))
+      assert.equal(submitted.workspace, paths.workspace)
+      assert.equal(submitted.workspaceId, paths.workspaceId)
+      assert.equal(submitted.host, 'chatgpt')
+      assert.equal(submitted.text, 'isolated project fixture')
+      await assert.rejects(readFile(paths.projectCore), { code: 'ENOENT' })
+    },
+    undefined,
+    undefined,
+    { CARRY_ENABLED: 'true' }
+  )
+})
+
+void test('Carry stages remain available after reconnect, without a server-side phase record', async () => {
+  let first
+  await withClient(
+    'bash',
+    async (client) => {
+      first = (await client.callTool({ name: 'carry_step', arguments: { stage: 'c4' } })).content[0]
+        .text
+    },
+    undefined,
+    undefined,
+    { CARRY_ENABLED: 'true' }
+  )
+  await withClient(
+    'bash',
+    async (client) => {
+      const result = await client.callTool({ name: 'carry_step', arguments: { stage: 'c4' } })
+      assert.notEqual(result.isError, true)
+      assert.equal(result.content[0].text, first)
+    },
+    undefined,
+    undefined,
+    { CARRY_ENABLED: 'true' }
+  )
+})
+
+void test('Carry startup rejects missing resources, disabled bash, and invalid configuration', async () => {
+  await assert.rejects(
+    withClient(
+      'bash',
+      async () => {},
+      undefined,
+      undefined,
+      (workspace) => ({ CARRY_ENABLED: 'true', CARRY_SKILLS_ROOT: join(workspace, 'missing') })
+    )
+  )
+  await assert.rejects(
+    withClient('read', async () => {}, undefined, undefined, { CARRY_ENABLED: 'true' })
+  )
+  await assert.rejects(
+    withClient('bash', async () => {}, undefined, undefined, { CARRY_ENABLED: 'maybe' })
+  )
+})
+
+void test('Carry and notify guidance compose while ordinary tool selection is retained', async () => {
+  await withClient(
+    'bash,notify',
+    async (client) => {
+      assert.match(client.getInstructions(), /C1/)
+      assert.match(client.getInstructions(), /call the notify tool exactly once/)
+      assert.deepEqual((await client.listTools()).tools.map((t) => t.name).sort(), [
+        'bash',
+        'carry_step',
+        'notify',
+      ])
+    },
+    undefined,
+    undefined,
+    { CARRY_ENABLED: 'true' }
   )
 })
 

@@ -6,7 +6,7 @@ import { build } from 'esbuild'
 const scriptsDirectory = path.dirname(fileURLToPath(import.meta.url))
 const appRoot = path.resolve(scriptsDirectory, '..')
 const projectRoot = path.resolve(appRoot, '..', '..')
-const brainRoot = path.resolve(projectRoot, '.brain-source')
+const carryRoot = path.resolve(projectRoot, '.carry-source', 'skills')
 const outputDirectory = path.join(appRoot, 'dist-tunnel-client')
 const outputEnvFile = path.join(outputDirectory, '.env.local')
 const preservedEnv = fs.existsSync(outputEnvFile) ? fs.readFileSync(outputEnvFile) : undefined
@@ -69,9 +69,6 @@ const aliases = {
     'src',
     'index.ts'
   ),
-  'brain/shared': path.join(brainRoot, 'src', 'shared.ts'),
-  'brain/public-tools': path.join(brainRoot, 'src', 'public-tools.ts'),
-  'brain/step': path.join(brainRoot, 'step', 'index.mjs'),
 }
 
 fs.rmSync(outputDirectory, { recursive: true, force: true })
@@ -99,18 +96,19 @@ fs.writeFileSync(
 )
 if (preservedEnv !== undefined) fs.writeFileSync(outputEnvFile, preservedEnv)
 
-// Brain Step reads its fixed Markdown prompts and tool schema relative to the bundle.
-const brainStep = path.join(brainRoot, 'step')
-const bundleGuidance = path.join(outputDirectory, 'guidance')
-const bundlePrompts = path.join(outputDirectory, 'prompts')
-fs.mkdirSync(bundleGuidance, { recursive: true })
-fs.mkdirSync(bundlePrompts, { recursive: true })
-fs.copyFileSync(
-  path.join(brainStep, 'guidance', 'tool-definition.json'),
-  path.join(bundleGuidance, 'tool-definition.json')
-)
-for (const name of ['step1.md', 'step2.md', 'step3.md', 'step4.md'])
-  fs.copyFileSync(path.join(brainStep, 'prompts', name), path.join(bundlePrompts, name))
+// Ship the canonical shared resources with the standalone server.
+const bundleCarry = path.join(outputDirectory, 'assets', 'carry')
+for (const relative of [
+  ...['stage-c1.md', 'stage-c2.md', 'stage-c3.md', 'stage-c4.md', 'memory-read.md'].map((name) =>
+    path.join('carry-cognition', 'references', name)
+  ),
+  path.join('carry-remember', 'SKILL.md'),
+]) {
+  const source = path.join(carryRoot, relative)
+  const destination = path.join(bundleCarry, relative)
+  fs.mkdirSync(path.dirname(destination), { recursive: true })
+  fs.copyFileSync(source, destination)
+}
 
 await build({
   entryPoints: { 'mcp-server': path.join(appRoot, 'src', 'index.ts') },
@@ -135,7 +133,7 @@ await build({
 })
 
 const normalizedRoot = projectRoot.replaceAll('\\', '/')
-const normalizedBrainRoot = brainRoot.replaceAll('\\', '/')
+const normalizedCarryRoot = carryRoot.replaceAll('\\', '/')
 for (const filename of fs.readdirSync(outputDirectory, { recursive: true })) {
   const candidate = path.join(outputDirectory, filename)
   if (!candidate.endsWith('.mjs')) continue
@@ -143,8 +141,8 @@ for (const filename of fs.readdirSync(outputDirectory, { recursive: true })) {
   if (
     source.includes(normalizedRoot) ||
     source.includes(projectRoot) ||
-    source.includes(normalizedBrainRoot) ||
-    source.includes(brainRoot)
+    source.includes(normalizedCarryRoot) ||
+    source.includes(carryRoot)
   )
     throw new Error(`MCP bundle contains a development path: ${candidate}`)
 }
