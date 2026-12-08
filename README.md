@@ -2,7 +2,7 @@
 
 一个 Turborepo monorepo：`mcp-tunnel` 将本地 stdio MCP 服务通过 OpenAI Tunnel Client 暴露给工作区。核心工具与可选扩展均以 workspace package 提供，未来可新增独立的 `apps/mcp-*` 组合应用。
 
-ChatGPT plugin 通过 MCP `tools/list` 获取返回契约：`read`、`write`、`edit`、`bash`、`read_many`、`edit_many`、`read_image` 和 `notify` 声明各自业务对象的 `outputSchema`，成功结果在 `structuredContent` 中提供匹配的字段。图片 schema 描述元数据，图片本身通过 `content` 传输。Brain cognition 工具和 `brain_step` 直接通过 `content` 返回文本；`brain_step` 的第一段内容返回任务 Markdown 或 State 正文，第二段返回本轮 `turnId`。失败使用 `isError: true` 和错误文本，无需伪造成功对象。
+ChatGPT plugin 通过 MCP `tools/list` 获取返回契约：`read`、`write`、`edit`、`bash`、`read_many`、`edit_many`、`read_image` 和 `notify` 声明各自业务对象的 `outputSchema`，成功结果在 `structuredContent` 中提供匹配的字段。图片 schema 描述元数据，图片本身通过 `content` 传输。Brain cognition 工具和 `brain_step` 直接通过 `content` 返回文本；`brain_step` 的第一段内容返回对应的固定步骤提示词。失败使用 `isError: true` 和错误文本，无需伪造成功对象。
 
 ## 架构
 
@@ -48,13 +48,13 @@ https://chatgpt.com/plugins
 
 `TOOLS_ENABLED` 未配置时只启用 `read`、`write`、`edit`、`bash`。配置为空时不暴露 tool；配置非空时仅暴露列出的 tool。扩展代码通过动态 import 加载，`read_image` 及其 `sharp` 依赖仅在显式启用时加载。
 
-`BRAIN_ENABLED=true` 会把 Brain cognition 绑定到单一主工作区 `MCP_WORKSPACE_ROOT`；`MCP_WORKSPACE_ALLOWED` 不会切换 Brain project。`BRAIN_ACCESS` 默认为 `read`，暴露读取工具和只返回固定提示词的 `brain_step`；设为 `write` 后额外开放 cognition 写入、编辑、移动、删除和 feedback 工具。
+`BRAIN_ENABLED=true` 会把 Brain cognition 绑定到单一主工作区 `MCP_WORKSPACE_ROOT`；`MCP_WORKSPACE_ALLOWED` 不会切换 Brain project。`BRAIN_ACCESS` 默认为 `read`，暴露读取工具及接收本步骤思考、返回固定提示词的 `brain_step`；设为 `write` 后额外开放 cognition 写入、编辑、移动、删除和 feedback 工具。
 
-每条新用户消息先由 MCP 初始指引提供 Step 1，模型按提示调用 `brain_step` 的 `start`、`ready`、`review`。这三个动作分别返回固定的 Step 2、Step 3、Step 4 Markdown，无需消息、轮次 ID 或成果提交参数。Step 4 发现还可以改进时再次调用 `ready`，否则向用户汇报。
+MCP 连接初始化时提供当前项目路径、正式 Step 1，以及每条新用户消息开始时按 Step 1 行动的引导。模型完成 Step 1 要求后调用 `start` 并提交非空 `thought` 取得 Step 2；后续根据当前提示词要求使用 `ready`、`review`。MCP 初始化指引只在建立连接时发送，是否在后续每条消息中继续生效取决于客户端是否将其提供给模型。
 
-Brain Step 已不再建立单轮 State 文件或控制工作阶段。长期 Brain 记忆和 Git 历史维护仍属于独立的 Brain 功能；显式 MCP 的 `start` 保留原有的维护入口。详情见 [Brain Step](vendor/ai-toolkit/code/brain/step/README.md)。普通 cognition 工具使用配置的主工作区。
+Brain Step 验证动作和非空思考，返回一行当前项目路径及固定提示词，不另存步骤状态。Brain 内部 Git 检查点等辅助维护诊断不附加到模型收到的 Step 内容。显式 MCP 的 `start` 保留原有的内部维护入口。详情见 [Brain Step](.brain-source/step/README.md)。普通 cognition 工具使用配置的主工作区。
 
-Step 需要提供固定提示词与三个动作的新版 Brain。本地源码开发更新使用 `pnpm init:brain` 选择并 stub Brain，再运行 `pnpm stub` 生成各 workspace 的源码入口，最后 `pnpm restart:mcp-tunnel:pm2` 重启已安装服务。`BRAIN_SOURCE_ROOT` 指向本地 checkout 时不更新 vendor submodule。服务更新后，在 ChatGPT 刷新连接的工具定义并开启新会话。
+Step 需要提供四份正式提示词和 `start`、`ready`、`review` 三个动作的新版 Brain。本地源码开发更新使用 `pnpm init:brain` 选择并 stub Brain，再运行 `pnpm stub` 生成各 workspace 的源码入口，最后 `pnpm restart:mcp-tunnel:pm2` 重启已安装服务。`BRAIN_SOURCE_ROOT` 指向本地 checkout 时不更新 vendor submodule。服务更新后，在 ChatGPT 刷新连接的工具定义并开启新会话。
 
 `MCP_WORKSPACE_ROOT` 是单一主工作区，决定相对路径和 bash 的初始目录。`MCP_WORKSPACE_ALLOWED` 是逗号分隔的动态目录/glob 授权规则，例如 `D:/Workspace/ai-projects/*,C:/Users/Maple/.codex-cc`；规则在每次请求时重新匹配，新建目录无需重启 Tunnel。主工作区自动包含在授权范围内。
 

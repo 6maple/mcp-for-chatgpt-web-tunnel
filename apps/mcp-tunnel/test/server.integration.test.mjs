@@ -269,6 +269,10 @@ void test('Brain read access exposes Step and reads the configured Global and Pr
   await withClient(
     '',
     async (client) => {
+      const guidance = client.getInstructions()
+      assert.match(guidance, /^当前项目：/)
+      assert.match(guidance, /每条新用户消息开始时，立即按照下面的 Brain Step 1 提示词行动/)
+      assert.match(guidance, /brain_step\("start",/)
       const tools = await client.listTools()
       assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
         'brain_absolute_path',
@@ -347,7 +351,7 @@ void test('Brain semantic config aligns memory guidance and the public tool surf
   )
 })
 
-void test('Brain Step returns fixed prompts without IDs across MCP processes', async () => {
+void test('Brain Step returns fixed prompts across MCP processes without stored state', async () => {
   await withClient(
     '',
     async (client, workspace) => {
@@ -356,15 +360,16 @@ void test('Brain Step returns fixed prompts without IDs across MCP processes', a
       const success = (response, pattern) => {
         assert.notEqual(response.isError, true, response.content?.[0]?.text)
         assert.equal(response.structuredContent, undefined)
+        assert.equal(response.content.length, 1)
         assert.equal(response.content[0].type, 'text')
+        assert.match(response.content[0].text, /^当前项目：/)
         assert.match(response.content[0].text, pattern)
-        assert.ok(!response.content.some((block) => /本轮 turnId:/.test(block.text ?? '')))
+        assert.doesNotMatch(response.content[0].text, /本轮 turnId:/)
         return response.content[0].text
       }
-      success(await step('start'), /brain_step\("ready"\)/)
-      const working = success(await step('ready'), /brain_step\("review"\)/)
-      success(await step('review'), /否则开始向用户正式汇报/)
-      assert.equal(success(await step('ready'), /brain_step\("review"\)/), working)
+      success(await step('start', client, { thought: 'initial thought' }), /brain_step\("ready",/)
+      success(await step('ready', client, { thought: 'revised thought' }), /brain_step\("review",/)
+      success(await step('review', client, { thought: 'work reviewed' }), /否则正式跟用户汇报/)
 
       const replacement = new Client({ name: 'replacement', version: '1.0.0' })
       const transport = new StdioClientTransport({
@@ -383,17 +388,19 @@ void test('Brain Step returns fixed prompts without IDs across MCP processes', a
       })
       try {
         await replacement.connect(transport)
-        assert.equal(success(await step('ready', replacement), /brain_step\("review"\)/), working)
-        success(await step('review', replacement), /否则开始向用户正式汇报/)
+        success(
+          await step('ready', replacement, { thought: 'continued after restart' }),
+          /brain_step\("review",/
+        )
         for (const extra of [
-          { message: 'unsupported old input' },
-          { turnId: 'unsupported old ID' },
-          { result: 'unsupported old result' },
+          { thought: '' },
+          { thought: 'x', turnId: 'obsolete' },
+          { thought: 'x', result: 'unsupported legacy field' },
         ]) {
-          const response = await step('ready', replacement, extra)
+          const response = await step('start', replacement, extra)
           assert.equal(response.isError, true)
         }
-        assert.equal((await step('read', replacement)).isError, true)
+        assert.equal((await step('read', replacement, { thought: 'x' })).isError, true)
         await assert.rejects(readdir(join(workspace, '.brain-working', 'brain-step')), {
           code: 'ENOENT',
         })

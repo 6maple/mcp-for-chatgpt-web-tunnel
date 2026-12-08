@@ -44,14 +44,21 @@ export function resolveBrainConfiguration(
   return { enabled: enabledValue === 'true', access: accessValue ?? 'read' }
 }
 
-function serverInstructions(brain: BrainConfiguration, notifyEnabled: boolean): string | undefined {
+function serverInstructions(
+  brain: BrainConfiguration,
+  notifyEnabled: boolean,
+  workspaceRoot: string
+): string | undefined {
   const instructions: string[] = []
-  if (brain.enabled) instructions.push(BRAIN_EXPLICIT_RESTORE_INSTRUCTIONS)
+  if (brain.enabled)
+    instructions.push(
+      `当前项目：${workspaceRoot.replaceAll('\\', '/')}\n\n每条新用户消息开始时，立即按照下面的 Brain Step 1 提示词行动。\n\n${BRAIN_EXPLICIT_RESTORE_INSTRUCTIONS}`
+    )
   if (notifyEnabled)
     instructions.push(
       'When a user task is fully complete, call the notify tool exactly once as the final tool call before returning the final answer. Do not notify for intermediate progress updates.'
     )
-  return instructions.length === 0 ? undefined : instructions.join(' ')
+  return instructions.length === 0 ? undefined : instructions.join('\n\n')
 }
 
 function defaultWindowsScriptSource(): Promise<string> {
@@ -102,7 +109,7 @@ export async function createServer(
     workspaceRoot,
     workspaceAllowed,
   })
-  const instructions = serverInstructions(brain, enabledTools.has('notify'))
+  const instructions = serverInstructions(brain, enabledTools.has('notify'), workspaceRoot)
   const server = new McpServer(
     { name: 'workspace-file-tools', version: '2.4.0' },
     instructions === undefined ? {} : { instructions }
