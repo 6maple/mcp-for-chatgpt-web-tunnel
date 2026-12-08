@@ -78,4 +78,4 @@ if (existing) {
 }
 fs.symlinkSync(root, selectorPath, process.platform === 'win32' ? 'junction' : 'dir')
 console.log('Using Carry source: ' + root)
-run('pnpm', ['install', '--frozen-lockfile'])
+run('vp', ['install', '--frozen-lockfile'])
